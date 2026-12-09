@@ -1,0 +1,64 @@
+# Homework 4 Task 3: Sample AX Sandbox (Workspace + Zero-Secret Egress Gateway + Debug Task)
+# Runs on Agent Substrate WorkerPool/ax-pool (gVisor) in atespace "default".
+# Demonstrates:
+#   - Declarative Workspace, Gateway, and Task primitives (ax.io/v1alpha1)
+#   - Out-of-sandbox credential injection via atenet-egress (no raw secret in container env)
+#   - Default-deny egress enforcement (api.github.com allowed; other hosts blocked)
+#   - gVisor suspend (checkpoint to RustFS) and sub-second resume preserving /workspace state
+apiVersion: ax.io/v1alpha1
+kind: Workspace
+metadata:
+  name: hw4-sandbox-ws
+  atespace: default
+spec: {}
+---
+apiVersion: ax.io/v1alpha1
+kind: Gateway
+metadata:
+  name: hw4-sandbox-gw
+  atespace: default
+spec:
+  egress:
+    - https:
+        hostnames:
+          - api.github.com
+        effects:
+          replaceHeaders:
+            - header: Authorization
+              prefix: "Bearer "
+              credentialUri: "ate-secret://k8s.io/default/ax-system/alwayson-github/GITHUB_PERSONAL_ACCESS_TOKEN"
+---
+apiVersion: ax.io/v1alpha1
+kind: Task
+metadata:
+  name: hw4-sandbox
+  atespace: default
+spec:
+  debug: true
+  workspace:
+    name: hw4-sandbox-ws
+  gateway:
+    name: hw4-sandbox-gw
+  profile:
+    image: "docker.io/curlimages/curl@sha256:94e9e444bcba979c2ea12e27ae39bee4cd10bc7041a472c4727a558e213744e6"
+    resources:
+      limits:
+        cpu: "250m"
+        memory: "256Mi"
+  commands:
+    - /bin/sh
+    - -c
+    - |
+      echo "[hw4-sandbox] started at $(date -u +%Y-%m-%dT%H:%M:%SZ) on $(uname -a)"
+      mkdir -p /workspace
+      echo "boot=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> /workspace/boot.log
+      while true; do
+        sleep 30
+      done
+  env:
+    - name: GITHUB_PERSONAL_ACCESS_TOKEN
+      value: replaced-by-egress
+    - name: SSL_CERT_FILE
+      value: /run/ate/egress-trust-bundle/trust-bundle.pem
+    - name: CURL_CA_BUNDLE
+      value: /run/ate/egress-trust-bundle/trust-bundle.pem

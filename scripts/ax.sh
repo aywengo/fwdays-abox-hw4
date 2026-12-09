@@ -1,14 +1,23 @@
 #!/usr/bin/env bash
-# Install the AX CLI and AX Studio on this machine and start Studio on the abox
-# cluster (http://127.0.0.1:8080). The server side is releases/ax.yaml. Safe to
-# run again: it restarts Studio.
+# Install the AX CLI and AX Studio into the repo-local .local/ax/bin directory
+# and optionally start Studio against the abox cluster.
+# Never modifies ~/.ax, ~/.bashrc, ~/.zshrc, or ~/.kube/config.
 set -euo pipefail
 
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 AX_VERSION="${AX_VERSION:-v0.4.0-rc.2}"   # keep in step with releases/ax.yaml
 CLUSTER="${CLUSTER:-abox}"
-PORT="${AX_STUDIO_PORT:-8080}"
-export KUBECONFIG="${KUBECONFIG:-$HOME/.kube/config}"
-dir="$HOME/.ax/bin"
+PORT="${AX_STUDIO_PORT:-18082}"
+AX_INSTALL_ONLY="${AX_INSTALL_ONLY:-0}"
+export KUBECONFIG="${KUBECONFIG:-$REPO_ROOT/.local/kubeconfig-abox}"
+
+dir="${AX_BIN_DIR:-$REPO_ROOT/.local/ax/bin}"
+log_dir="$REPO_ROOT/.local/logs"
+pid_dir="$REPO_ROOT/.local/pids"
+log_file="$log_dir/ax-studio.log"
+pid_file="$pid_dir/ax-studio.pid"
+mkdir -p "$dir" "$log_dir" "$pid_dir"
+
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 log() { echo "[$(date '+%H:%M:%S')] ax: $*"; }
@@ -18,24 +27,31 @@ arch="$(uname -m | sed 's/x86_64/amd64/; s/aarch64/arm64/')"
 
 # Download one release binary and check it against the release's checksums.
 fetch() { # REPO BINARY
-  local base="https://github.com/$1/releases/download/${AX_VERSION}" asset="$2_${os}_${arch}.tar.gz" want got
+  local repo="$1" bin="$2"
+  if [ -x "$dir/$bin" ] && [ "${AX_FORCE_REINSTALL:-0}" != "1" ]; then
+    log "$bin already installed in $dir/$bin"
+    return 0
+  fi
+  local base="https://github.com/$repo/releases/download/${AX_VERSION}" asset="${bin}_${os}_${arch}.tar.gz" want got
   curl -fsSL -o "$tmp/$asset" "$base/$asset"
-  curl -fsSL -o "$tmp/$2.sums" "$base/checksums.txt"
-  want="$(awk -v f="$asset" '$2 == f {print $1}' "$tmp/$2.sums")"
+  curl -fsSL -o "$tmp/$bin.sums" "$base/checksums.txt"
+  want="$(awk -v f="$asset" '$2 == f {print $1}' "$tmp/$bin.sums")"
   got="$(openssl dgst -sha256 "$tmp/$asset" | awk '{print $NF}')"
   [ -n "$want" ] && [ "$want" = "$got" ] || { echo "ax: $asset checksum mismatch" >&2; exit 1; }
-  tar -xzf "$tmp/$asset" -C "$tmp" "$2"
-  install -m 0755 "$tmp/$2" "$dir/$2"
-  log "installed $2 ${AX_VERSION}"
+  tar -xzf "$tmp/$asset" -C "$tmp" "$bin"
+  install -m 0755 "$tmp/$bin" "$dir/$bin"
+  log "installed $bin ${AX_VERSION} into $dir/$bin"
 }
-mkdir -p "$dir"
+
 fetch google/ax ax
 fetch agentexecutor/studio ax-studio
 
 # Studio asks `ax local` about a cluster of its own (ax-local). Answer with
-# this one, and refuse to create or remove another.
+# this one using the isolated kubeconfig, and refuse to create or remove another.
 cat > "$dir/ax-abox" <<EOF
 #!/bin/sh
+export KUBECONFIG="\${KUBECONFIG:-$REPO_ROOT/.local/kubeconfig-abox}"
+export PATH="$REPO_ROOT/.local/bin:$dir:\$PATH"
 case " \$* " in
   *" --help "*) ;;
   *" local status "*) exec "$dir/ax" "\$@" --name "$CLUSTER" ;;
@@ -45,23 +61,45 @@ esac
 exec "$dir/ax" "\$@"
 EOF
 chmod +x "$dir/ax-abox"
-grep -qs '.ax/bin' "$HOME/.bashrc" || echo 'export PATH="$HOME/.ax/bin:$PATH"' >> "$HOME/.bashrc"
+
+if [ "$AX_INSTALL_ONLY" = "1" ]; then
+  log "install-only mode complete ($dir/{ax,ax-studio,ax-abox})"
+  exit 0
+fi
 
 # Studio offers to set up a cluster until the server answers, so wait for it.
 log "waiting for ax-server (Flux installs it)"
 for _ in $(seq 1 90); do
   kubectl --context "kind-$CLUSTER" -n ax-system get deploy ax-server >/dev/null 2>&1 && break
-  sleep 10
+  sleep 5
 done
 kubectl --context "kind-$CLUSTER" -n ax-system rollout status deploy/ax-server --timeout=10m \
   || { echo "ax: ax-server is not ready; run 'make studio' again later" >&2; exit 1; }
 
-pkill -x ax-studio 2>/dev/null && sleep 1 || true
-nohup "$dir/ax-studio" --no-open --port "$PORT" --ax-bin "$dir/ax-abox" > /tmp/ax-studio.log 2>&1 &
-sleep 2
-curl -fsS "http://127.0.0.1:$PORT/healthz" >/dev/null || { cat /tmp/ax-studio.log >&2; exit 1; }
-if [ -n "${CODESPACE_NAME:-}" ]; then
-  log "AX Studio: https://${CODESPACE_NAME}-${PORT}.${GITHUB_CODESPACES_PORT_FORWARDING_DOMAIN:-app.github.dev}"
-else
-  log "AX Studio: http://127.0.0.1:${PORT}"
+if [ -f "$pid_file" ]; then
+  old_pid="$(cat "$pid_file" 2>/dev/null || true)"
+  if [ -n "$old_pid" ] && kill -0 "$old_pid" 2>/dev/null; then
+    kill "$old_pid" 2>/dev/null || true
+    sleep 1
+  fi
+  rm -f "$pid_file"
 fi
+
+export PATH="$REPO_ROOT/.local/bin:$dir:$PATH"
+nohup "$dir/ax-studio" --no-open --port "$PORT" --ax-bin "$dir/ax-abox" > "$log_file" 2>&1 &
+studio_pid=$!
+echo "$studio_pid" > "$pid_file"
+
+ok=0
+for _ in $(seq 1 20); do
+  if curl -fsS "http://127.0.0.1:$PORT/healthz" >/dev/null 2>&1; then
+    ok=1
+    break
+  fi
+  sleep 0.5
+done
+if [ "$ok" != "1" ]; then
+  cat "$log_file" >&2 || true
+  exit 1
+fi
+log "AX Studio: http://127.0.0.1:${PORT} (pid $studio_pid, log $log_file)"

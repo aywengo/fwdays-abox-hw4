@@ -1,4 +1,9 @@
 {{- if .Values.task.enabled }}
+{{- $jobImage := printf "%s@%s" .Values.image.repository .Values.image.digest }}
+{{- if .Values.image.tag }}
+{{- $jobImage = printf "%s:%s" .Values.image.repository .Values.image.tag }}
+{{- end }}
+{{- $taskImage := default $jobImage .Values.task.image }}
 # An AX Task is not a Kubernetes object: this Job creates it in ax-server, and
 # replaces it on every upgrade.
 apiVersion: batch/v1
@@ -23,7 +28,8 @@ spec:
         seccompProfile: {type: RuntimeDefault}
       containers:
         - name: apply
-          image: "{{ .Values.image.repository }}@{{ .Values.image.digest }}"
+          image: "{{ $jobImage }}"
+          imagePullPolicy: IfNotPresent
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
@@ -67,8 +73,11 @@ spec:
               kind: Task
               metadata: {name: {{ .Values.task.name }}, atespace: default}
               spec:
+                {{- if .Values.task.debug }}
+                debug: true
+                {{- end }}
                 profile:
-                  image: "{{ .Values.image.repository }}@{{ .Values.image.digest }}"
+                  image: "{{ $taskImage }}"
                   resources: {limits: {cpu: "500m", memory: "768Mi"}}
                 gateway: {name: {{ .Values.task.name }}}
                 commands:
@@ -82,6 +91,12 @@ spec:
                 - --mcp-server=k8s=cmd:kubernetes-mcp-server --config /etc/alwayson/k8s-mcp.toml
                 - --mcp-server=gh=cmd:github-mcp-server stdio --read-only
                 - --xray-map={{ .Values.xrayMap }}
+                - --xray-memory-map={{ .Values.task.xrayMemoryMap }}
+                - --ax-server={{ .Values.task.axServer }}
+                - --chat-prompt-seed=/etc/alwayson/chat-system-prompt.md
+                {{- if .Values.githubAllowOwners }}
+                - --github-allow-owners={{ .Values.githubAllowOwners }}
+                {{- end }}
                 env:
                 - {name: GEMINI_API_KEY, value: replaced-by-egress}
                 - {name: MCP_XRAY_TOKEN, value: replaced-by-egress}

@@ -25,11 +25,14 @@ FROM quay.io/containers/kubernetes_mcp_server:v0.1.3 AS kubernetes
 
 # busybox: the entrypoint is a shell script (kubeconfig for the actor).
 FROM busybox:1.37-musl
+COPY --from=build /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
+RUN mkdir -p /etc/alwayson && chmod 0755 /etc/alwayson
 COPY --from=build /alwayson /usr/local/bin/alwayson
 COPY --from=ax /ax /usr/local/bin/ax
 COPY --from=github /server/github-mcp-server /usr/local/bin/github-mcp-server
 COPY --from=kubernetes /app/kubernetes-mcp-server /usr/local/bin/kubernetes-mcp-server
 COPY --chmod=0644 k8s-mcp.toml /etc/alwayson/k8s-mcp.toml
+COPY --from=alwayson --chmod=0644 docs/chat-system-prompt.md /etc/alwayson/chat-system-prompt.md
 # the mode of the checkout depends on the umask: set it here
 COPY --chmod=0755 entrypoint.sh /entrypoint.sh
 USER 65532:65532

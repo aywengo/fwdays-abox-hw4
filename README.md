@@ -2,6 +2,27 @@
 
 > One command. Full AI infrastructure.
 
+## Fwdays Always-on Agents — Lab 4 Submission
+
+Complete local solution for **Fwdays Always-on Agents Certificate Lab 4 (`Лабораторна робота №4`, 1 pt)** built on `abox` (`feat/ax-studio` / `releases-ax-studio:1.0.8`), featuring self-contained `alwayson` ARM64 builds, live Pod & AX Task MCP fixes, isolated AX Studio & gVisor sandbox lifecycle verification, and the MAX bonus actor manager + durable task scheduler.
+
+- **Full Report & Live Proofs:** [HOMEWORK4.md](HOMEWORK4.md) — architecture Mermaid diagram, all 6 root-cause fixes, live `deploy/alwayson` & `alwayson` AX Task MCP logs, AX Studio & sample sandbox lifecycle outputs, MAX bonus proofs, and Optional *Agent Substrate in a Nutshell* codelab notes.
+- **Key Deliverables:**
+  - [alwayson/src](alwayson/src) — self-contained Go source including [`internal/actors/`](alwayson/src/internal/actors/), [`internal/scheduler/`](alwayson/src/internal/scheduler/), and schema-guarded `PinKubeContext` in [`internal/mcp/server/`](alwayson/src/internal/mcp/server/) (**19/19 Go test packages passing**).
+  - [alwayson/chart](alwayson/chart) — Helm chart for both `Deployment/alwayson` and the `alwayson` AX Task (`--xray-memory-map`, `--ax-server`, `task.debug: true`, expanded `alwayson-cluster-read` RBAC).
+  - [alwayson/image/Dockerfile](alwayson/image/Dockerfile) — native `linux/arm64` multi-stage build with root CA certificates and `0755 /etc/alwayson` permissions.
+  - [hw4/sample-sandbox.yaml](hw4/sample-sandbox.yaml) — declarative AX `Workspace`, zero-secret egress `Gateway`, and debug-enabled gVisor `Task`.
+  - [scripts/ate-load-image.py](scripts/ate-load-image.py) — pre-warms `atelet`'s `/var/lib/ate/image-cache` on KinD worker nodes with local digest-pinned ARM64 images (no remote registry push needed).
+  - [scripts/run-hw4.sh](scripts/run-hw4.sh) — end-to-end runner (`up`, `start`, `verify`, `studio`, `stop`, `clean`) strictly isolated to `.local/`.
+
+### What Was Completed
+- **Task 1 (MCP Fixes in Pod & AX Task):** Fixed `xray 2.12.0` `/mcp/admin` `"tenants"` string schema (`scripts/alwayson-xray.py`), native `linux/arm64` build + root CAs + `/etc/alwayson` `0755` permissions, explicit `--xray-memory-map` (`mem.alwayson` / `mem.alwayson-ate`), unrestricted read-only GitHub MCP (`google/ax`, `agent-substrate/substrate`), and schema-guarded `PinKubeContextForSchema` + expanded RBAC (`ate.dev`, Flux, Gateway API, `xray.triageagent.dev`). Verified live in both `deploy/alwayson` and the `alwayson` AX Task gVisor sandbox.
+- **Task 2 (`AX` & `AX Studio`):** Isolated `.local/ax/bin/{ax,ax-studio,ax-abox}` installation (`scripts/ax.sh`, `--no-open`, `:18082`) with zero writes to `~/.ax`, `~/.bashrc`, or `~/.kube/config`; verified `/healthz`, `/api/bootstrap`, `/api/env/status`, `/api/tasks`, and `/api/tasks/logs`.
+- **Task 3 (`hw4/sample-sandbox.yaml` & AX Controllers):** Verified `apply` → `resume` → `ssh` → zero-secret credential injection (`api.github.com` rate limit raised `60 → 5000` via `atenet-egress`) → disallowed host blocked by `atunnel` DNS egress policy → `suspend` (gVisor checkpoint to RustFS) → `resume` (46 ms restore preserving `/workspace/hw4-state.txt`), plus AX's 4 controllers (`Task`, `Workspace`, `Profile`, `ActorHTTP`) and Optional codelab notes.
+- **MAX Bonus (`internal/actors` + `internal/scheduler`):** Added AX actor management (`list_actors`, `get_actor`, `create_actor`, `control_actor`, `/api/actors`, graceful `NetworkPolicy/ax-server` handling inside worker sandboxes) and a durable `x-ray`-backed task & cluster-report scheduler (`schedule_task`, `list_scheduled_tasks`, `cancel_scheduled_task`, `/api/schedules`, Gemini synthesis with deterministic Markdown fallback). Verified live chat `"List current AX actors and schedule a cluster report in 5 min"`, live firing execution, `MemoryCell` persistence (`cluster-report:<id>`), and `xray_recall` retrieval.
+
+---
+
 `make run` gives you a local Kubernetes cluster with everything an AI project needs: an AI-aware API gateway, a sandboxed agent runtime, agent evaluation, and agent memory — ready to use.
 
 ## What's included

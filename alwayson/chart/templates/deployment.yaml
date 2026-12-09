@@ -26,7 +26,11 @@ spec:
           type: RuntimeDefault
       containers:
         - name: alwayson
+          {{- if .Values.image.tag }}
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
+          {{- else }}
           image: "{{ .Values.image.repository }}@{{ .Values.image.digest }}"
+          {{- end }}
           imagePullPolicy: IfNotPresent
           args:
             - --log-format=json
@@ -38,6 +42,12 @@ spec:
             - --mcp-server=k8s=cmd:kubernetes-mcp-server --config /etc/alwayson/k8s-mcp.toml
             - --mcp-server=gh=cmd:github-mcp-server stdio --read-only
             - --xray-map={{ .Values.xrayMap }}
+            - --xray-memory-map={{ .Values.pod.xrayMemoryMap }}
+            - --ax-server={{ .Values.task.axServer }}
+            - --chat-prompt-seed=/etc/alwayson/chat-system-prompt.md
+            {{- if .Values.githubAllowOwners }}
+            - --github-allow-owners={{ .Values.githubAllowOwners }}
+            {{- end }}
           envFrom:
             - secretRef:
                 name: alwayson-gemini
